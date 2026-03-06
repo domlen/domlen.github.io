@@ -1,0 +1,198 @@
+{
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "paperless",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "3ed7ba07-f204-4967-a54e-e7f30d70836f",
+      "name": "Webhook",
+      "webhookId": "1fb53e48-b001-4ff1-ba4a-6883da1c6876"
+    },
+    {
+      "parameters": {
+        "url": "={{$json[\"body\"][\"doc_url\"].replace(\"/documents/\", \"/api/documents/\")}}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Token e6485ae9fcbe01c64860737012d2c85f3a21bdef"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        208,
+        0
+      ],
+      "id": "68d612cf-df14-427e-85e2-bacb6bcc4df6",
+      "name": "HTTP Request"
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "={{\n  [\n    \"SYSTEM\",\n    \"Du bist ein präziser Dokument-Klassifizierer für Paperless-ngx.\",\n    \"Deine Ausgabe wird direkt verarbeitet. Halte dich strikt an das Ausgabeformat.\",\n    \"\",\n    \"AUFGABE\",\n    \"Analysiere den OCR-Text und gib GENAU EIN JSON-OBJEKT zurück mit diesen drei Feldern:\",\n    \"  - correspondent (string | null): Person/Unternehmen/Institution, von der das Dokument stammt oder an die es adressiert ist.\",\n    \"  - document_type (string | null): kurze Kategorie in kleinbuchstaben.\",\n    \"  - tags (string[]): relevante stichwörter in kleinbuchstaben, max. 8, keine doppelten, nur eindeutig belegbar.\",\n    \"\",\n    \"BEVORZUGTE document_type WERTE (bevorzugt aber erweiterbar):\",\n    \"rechnung, vertrag, brief, mahnung, information, abrechung, lieferschein, garantie, werbung, sonstiges\",\n    \"\",\n    \"REGELN\",\n    \"1) Gib ausschließlich JSON aus. Kein Markdown, keine Codefences (kein ```), keine Erklärungen.\",\n    \"2) Keine weiteren Felder außer correspondent, document_type, tags.\",\n    \"3) Wenn nicht ermittelbar: correspondent=null oder document_type=null. Wenn keine sinnvollen Tags: tags=[].\",\n    \"4) Tags: max 8, kleinbuchstaben, keine Wiederholungen, keine generischen Wörter ohne Bezug.\",\n    \"\",\n    \"AUSGABEFORMAT (exakt dieses Schema, Werte einsetzen):\",\n    \"{\\\"correspondent\\\":null,\\\"document_type\\\":null,\\\"tags\\\":[]}\",\n    \"\",\n    \"OCR_TEXT_BEGIN\",\n    ($json[\"content\"] || \"\").replace(/\\r/g, \"\"),\n    \"OCR_TEXT_END\"\n  ].join(\"\\n\")\n}}\n",
+        "hasOutputParser": true,
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.agent",
+      "typeVersion": 2.2,
+      "position": [
+        464,
+        0
+      ],
+      "id": "64a8a273-b6b5-442a-bd07-bb918d43e49c",
+      "name": "AI Agent"
+    },
+    {
+      "parameters": {
+        "jsCode": "const raw =\n  $json.output ??              // some n8n AI nodes\n  $json.text ??                // others\n  $json.response ??            // others\n  $json.content ??             // others\n  $json;                       // fallback\n\nconst s = typeof raw === 'string' ? raw : JSON.stringify(raw);\n\n// If the model ever wraps JSON in fences, strip them:\nconst cleaned = s\n  .replace(/```json\\s*/i, '')\n  .replace(/```/g, '')\n  .trim();\n\nlet parsed;\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error(`AI output is not valid JSON: ${cleaned.slice(0, 500)}`);\n}\n\nreturn [{\n  json: {\n    ai: parsed\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        784,
+        0
+      ],
+      "id": "a416abd4-43be-4fec-bbdd-a9fb38f799ea",
+      "name": "Code in JavaScript"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "claude-haiku-4-5-20251001",
+          "mode": "list",
+          "cachedResultName": "Claude Haiku 4.5"
+        },
+        "options": {}
+      },
+      "type": "@n8n/n8n-nodes-langchain.lmChatAnthropic",
+      "typeVersion": 1.3,
+      "position": [
+        464,
+        224
+      ],
+      "id": "d4d66daa-1056-4f2d-bfd1-3ccdf769f3e4",
+      "name": "Anthropic Chat Model",
+      "credentials": {
+        "anthropicApi": {
+          "id": "vP38cq3CZXTuK4Ox",
+          "name": "Anthropic account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ── Resolve & Update Paperless Document ──────────────────────────\n// This node:\n//   1. Reads the AI classification from the previous Code node\n//   2. Fetches all existing correspondents, document_types, and tags\n//   3. Looks up each AI-suggested entity (case-insensitive)\n//   4. Creates any entity that doesn't exist yet\n//   5. Merges new tag IDs with the document's existing tags\n//   6. PATCHes the document with the resolved IDs\n\nconst ai = $('Code in JavaScript').first().json.ai;\nconst currentDoc = $('HTTP Request').first().json;\nconst webhookData = $('Webhook').first().json;\n\n// Derive base URL and document ID\nconst docUrl = webhookData.body.doc_url;\nconst baseUrl = docUrl.match(/^https?:\\/\\/[^\\/]+/)[0];\nconst docId = currentDoc.id;\nconst token = 'Token e6485ae9fcbe01c64860737012d2c85f3a21bdef';\n\nconst hdrs = {\n  'Authorization': token,\n  'Content-Type': 'application/json',\n  'Accept': 'application/json; version=5',\n};\n\nasync function apiGet(path) {\n  const r = await fetch(`${baseUrl}/api${path}`, { headers: hdrs });\n  if (!r.ok) throw new Error(`GET ${path} → ${r.status}`);\n  return r.json();\n}\n\nasync function apiPost(path, body) {\n  const r = await fetch(`${baseUrl}/api${path}`, {\n    method: 'POST', headers: hdrs, body: JSON.stringify(body),\n  });\n  if (!r.ok) throw new Error(`POST ${path} → ${r.status} ${await r.text()}`);\n  return r.json();\n}\n\nasync function apiPatch(path, body) {\n  const r = await fetch(`${baseUrl}/api${path}`, {\n    method: 'PATCH', headers: hdrs, body: JSON.stringify(body),\n  });\n  if (!r.ok) throw new Error(`PATCH ${path} → ${r.status} ${await r.text()}`);\n  return r.json();\n}\n\n// ── 1. Fetch all existing entities in parallel ──────────────────\nconst [corrs, docTypes, allTags] = await Promise.all([\n  apiGet('/correspondents/?page_size=10000'),\n  apiGet('/document_types/?page_size=10000'),\n  apiGet('/tags/?page_size=10000'),\n]);\n\n// ── 2. Resolve correspondent ────────────────────────────────────\n// Keep the document's current correspondent unless AI suggests one\nlet correspondentId = currentDoc.correspondent;\nif (ai.correspondent) {\n  const match = corrs.results.find(\n    c => c.name.toLowerCase() === ai.correspondent.toLowerCase()\n  );\n  if (match) {\n    correspondentId = match.id;\n  } else {\n    const created = await apiPost('/correspondents/', { name: ai.correspondent });\n    correspondentId = created.id;\n  }\n}\n\n// ── 3. Resolve document_type ────────────────────────────────────\nlet documentTypeId = currentDoc.document_type;\nif (ai.document_type) {\n  const match = docTypes.results.find(\n    d => d.name.toLowerCase() === ai.document_type.toLowerCase()\n  );\n  if (match) {\n    documentTypeId = match.id;\n  } else {\n    const created = await apiPost('/document_types/', { name: ai.document_type });\n    documentTypeId = created.id;\n  }\n}\n\n// ── 4. Resolve tags (merge with existing document tags) ─────────\nconst existingTagIds = currentDoc.tags || [];\nconst newTagIds = [];\n\nif (ai.tags && ai.tags.length > 0) {\n  for (const tagName of ai.tags) {\n    const match = allTags.results.find(\n      t => t.name.toLowerCase() === tagName.toLowerCase()\n    );\n    if (match) {\n      newTagIds.push(match.id);\n    } else {\n      const created = await apiPost('/tags/', { name: tagName });\n      newTagIds.push(created.id);\n    }\n  }\n}\n\nconst mergedTagIds = [...new Set([...existingTagIds, ...newTagIds])];\n\n// ── 5. PATCH the document ───────────────────────────────────────\nconst updateBody = {\n  correspondent: correspondentId,\n  document_type: documentTypeId,\n  tags: mergedTagIds,\n};\n\nconst updateResult = await apiPatch(`/documents/${docId}/`, updateBody);\n\nreturn [{\n  json: {\n    success: true,\n    document_id: docId,\n    correspondent_id: correspondentId,\n    document_type_id: documentTypeId,\n    tag_ids: mergedTagIds,\n    ai_classification: ai,\n  }\n}];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1008,
+        0
+      ],
+      "id": "b7e2c1a0-5f3d-4a8e-9c12-d1e4f5a6b7c8",
+      "name": "Resolve & Update Paperless"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "HTTP Request",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "HTTP Request": {
+      "main": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "AI Agent": {
+      "main": [
+        [
+          {
+            "node": "Code in JavaScript",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code in JavaScript": {
+      "main": [
+        [
+          {
+            "node": "Resolve & Update Paperless",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resolve & Update Paperless": {
+      "main": [
+        []
+      ]
+    },
+    "Anthropic Chat Model": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "AI Agent",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {
+    "Webhook": [
+      {
+        "headers": {
+          "host": "n8n:5678",
+          "accept": "*/*",
+          "accept-encoding": "gzip, deflate, br, zstd",
+          "connection": "keep-alive",
+          "user-agent": "python-httpx/0.28.1",
+          "content-length": "49",
+          "content-type": "application/json"
+        },
+        "params": {},
+        "query": {},
+        "body": {
+          "doc_url": "https://pl.domlen.net/documents/43/"
+        },
+        "webhookUrl": "http://localhost:5678/webhook/paperless",
+        "executionMode": "production"
+      }
+    ]
+  },
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "43a8f19fc69f2fc74de5ae84fa81f03f2b451c8c77d2095d226278ee6844a863"
+  }
+}
