@@ -48,7 +48,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const raw =\n  $json.output ??              // some n8n AI nodes\n  $json.text ??                // others\n  $json.response ??            // others\n  $json.content ??             // others\n  $json;                       // fallback\n\nconst s = typeof raw === 'string' ? raw : JSON.stringify(raw);\n\n// If the model ever wraps JSON in fences, strip them:\nconst cleaned = s\n  .replace(/```json\\s*/i, '')\n  .replace(/```/g, '')\n  .trim();\n\nlet parsed;\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error(`AI output is not valid JSON: ${cleaned.slice(0, 500)}`);\n}\n\nreturn [{\n  json: {\n    ai: parsed\n  }\n}];\n"
+        "jsCode": "const raw =\n  $json.output ??              // some n8n AI nodes\n  $json.text ??                // others\n  $json.response ??            // others\n  $json.content ??             // others\n  $json;                       // fallback\n\nconst s = typeof raw === 'string' ? raw : JSON.stringify(raw);\n\n// If the model ever wraps JSON in fences, strip them:\nconst cleaned = s\n  .replace(/```json\\s*/i, '')\n  .replace(/```/g, '')\n  .trim();\n\nlet parsed;\ntry {\n  parsed = JSON.parse(cleaned);\n} catch (e) {\n  throw new Error(`AI output is not valid JSON: ${cleaned.slice(0, 500)}`);\n}\n\n// ── Normalize & validate AI output ──\nparsed.correspondent =\n  typeof parsed.correspondent === 'string' ? parsed.correspondent.trim() || null : null;\nparsed.document_type =\n  typeof parsed.document_type === 'string' ? parsed.document_type.trim() || null : null;\nparsed.tags = Array.isArray(parsed.tags)\n  ? [...new Set(\n      parsed.tags\n        .filter(t => typeof t === 'string')\n        .map(t => t.trim().toLowerCase())\n        .filter(Boolean)\n    )]\n  : [];\n\n// ── Guard: skip if AI returned nothing useful ──\nif (!parsed.correspondent && !parsed.document_type && parsed.tags.length === 0) {\n  return [];\n}\n\nreturn [{\n  json: {\n    ai: parsed\n  }\n}];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -101,7 +101,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst currentDoc = $('HTTP Request').first().json;\nconst correspondents = $input.first().json.results || [];\n\nlet correspondent_id = currentDoc.correspondent;\nlet need_create = false;\nlet create_name = null;\n\nif (ai.correspondent) {\n  const match = correspondents.find(\n    c => c.name.toLowerCase() === ai.correspondent.toLowerCase()\n  );\n  if (match) {\n    correspondent_id = match.id;\n  } else {\n    need_create = true;\n    create_name = ai.correspondent;\n  }\n}\n\nreturn [{ json: { correspondent_id, need_create, create_name } }];\n"
+        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst currentDoc = $('HTTP Request').first().json;\nconst correspondents = $input.first().json.results || [];\n\nlet correspondent_id = currentDoc.correspondent;\nlet need_create = false;\nlet create_name = null;\n\nif (ai.correspondent) {\n  const match = correspondents.find(\n    c => c.name.trim().toLowerCase() === ai.correspondent.toLowerCase()\n  );\n  if (match) {\n    correspondent_id = match.id;\n  } else {\n    need_create = true;\n    create_name = ai.correspondent;\n  }\n}\n\nreturn [{ json: { correspondent_id, need_create, create_name } }];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -184,7 +184,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst currentDoc = $('HTTP Request').first().json;\nconst docTypes = $input.first().json.results || [];\n\nlet document_type_id = currentDoc.document_type;\nlet need_create = false;\nlet create_name = null;\n\nif (ai.document_type) {\n  const match = docTypes.find(\n    d => d.name.toLowerCase() === ai.document_type.toLowerCase()\n  );\n  if (match) {\n    document_type_id = match.id;\n  } else {\n    need_create = true;\n    create_name = ai.document_type;\n  }\n}\n\nreturn [{ json: { document_type_id, need_create, create_name } }];\n"
+        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst currentDoc = $('HTTP Request').first().json;\nconst docTypes = $input.first().json.results || [];\n\nlet document_type_id = currentDoc.document_type;\nlet need_create = false;\nlet create_name = null;\n\nif (ai.document_type) {\n  const match = docTypes.find(\n    d => d.name.trim().toLowerCase() === ai.document_type.toLowerCase()\n  );\n  if (match) {\n    document_type_id = match.id;\n  } else {\n    need_create = true;\n    create_name = ai.document_type;\n  }\n}\n\nreturn [{ json: { document_type_id, need_create, create_name } }];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -267,7 +267,7 @@
     },
     {
       "parameters": {
-        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst allTags = $input.first().json.results || [];\n\nconst found_tag_ids = [];\nconst tags_to_create = [];\n\nfor (const tagName of (ai.tags || [])) {\n  const match = allTags.find(\n    t => t.name.toLowerCase() === tagName.toLowerCase()\n  );\n  if (match) {\n    found_tag_ids.push(match.id);\n  } else {\n    tags_to_create.push(tagName);\n  }\n}\n\nreturn [{\n  json: {\n    found_tag_ids,\n    tags_to_create,\n    need_create: tags_to_create.length > 0\n  }\n}];\n"
+        "jsCode": "const ai = $('Code in JavaScript').first().json.ai;\nconst allTags = $input.first().json.results || [];\n\nconst found_tag_ids = [];\nconst tags_to_create = [];\n\nfor (const tagName of (ai.tags || [])) {\n  const match = allTags.find(\n    t => t.name.trim().toLowerCase() === tagName.toLowerCase()\n  );\n  if (match) {\n    found_tag_ids.push(match.id);\n  } else {\n    tags_to_create.push(tagName);\n  }\n}\n\nreturn [{\n  json: {\n    found_tag_ids,\n    tags_to_create,\n    need_create: tags_to_create.length > 0\n  }\n}];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
